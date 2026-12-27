@@ -6,6 +6,8 @@ One command per line; a line is executed as soon as its newline arrives.
     drag X1 Y1 X2 Y2    scroll X Y DX DY                        type "text"
     press KEY[+KEY]     hold KEY | release KEY                  wait MS
     hold mouse [left|right|middle] | release mouse
+    wait for "text" [MS] | wait gone "text" [MS]   (until the accessibility
+                                       table lists the text, or stops to)
     inspect X Y W H     say "short spoken reply"                done "summary"
     task add "..." | task activate ID | task done ID | note "..."
     point "Click the Apply button"   (hand one mouse step to the pointer lane)
@@ -112,6 +114,11 @@ COORD_VERBS = POINTER | {"point_at", "circle", "arrow", "highlight", "copy"}
 GUIDE_VERBS = {"say", "done", "note", "task", "wait", "inspect"} | SHOW_VERBS
 STRING_VERBS = {"type", "say", "done", "note", "point", "open"}
 MAX_WAIT_MS = 10_000
+DEFAULT_WAIT_TEXT_MS = 5_000  # wait for "text" without MS
+MAX_WAIT_TEXT_CHARS = 120
+_WAIT_TEXT = re.compile(
+    r"""(for|until|gone)\s+("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')[\s,]*(\d{1,6})?\s*(?:ms)?$""", re.I
+)
 MIN_COPY_PX = 8  # copy X Y W H: smaller than this is a slip, not a picture
 MAX_TYPE_CHARS = 2_000
 # How many lines one act call may carry. Every caller that hands lines to the
@@ -534,6 +541,17 @@ def parse_line(
                 return Command("release", {"key": "all"}, raw, index)
             return bad(f"unknown key {tokens[0]!r}")
         return Command(verb, {"key": key, "modifier": key in MODIFIERS}, raw, index)
+
+    if verb == "wait" and (wm := _WAIT_TEXT.match(rest)):
+        text = " ".join(_unquote(wm.group(2)).split())
+        if not (text and len(text) <= MAX_WAIT_TEXT_CHARS and text.isprintable()):
+            return bad(f"wait for needs a text on screen (1-{MAX_WAIT_TEXT_CHARS} printable chars)")
+        if elements is None:
+            return bad("wait for needs the element list, and this turn has none: use wait MS")
+        ms = int(wm.group(3) or DEFAULT_WAIT_TEXT_MS)
+        if not 0 <= ms <= MAX_WAIT_MS:
+            return bad(f"wait must be 0-{MAX_WAIT_MS} ms")
+        return Command("wait", {"ms": ms, "until": text, "gone": wm.group(1).lower() == "gone"}, raw, index)
 
     if verb == "wait":
         v = _nums(tokens, 1)

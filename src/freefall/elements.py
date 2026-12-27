@@ -307,6 +307,16 @@ class ElementStore:
             await self._replaced.wait()
         return self.latest
 
+    async def next_update(self, timeout: float) -> None:
+        """Return on the client's next table or `unchanged` note, or after
+        `timeout` seconds."""
+        self._changed.clear()
+        try:
+            async with asyncio.timeout(timeout):  # not wait_for: see tests/test_no_wait_for.py
+                await self._changed.wait()
+        except TimeoutError:
+            pass
+
     async def wait_for(self, seq: int, width: int, height: int, timeout: float = 0.3) -> ElementTable | None:
         """The newest table for this frame size, waiting (bounded) for one
         read at or after frame `seq` when the newest is older."""

@@ -66,7 +66,7 @@ from ..providers.base import (
     unreadable_reply,
 )
 from ..redact import error_text, redact, redact_value, safe_error
-from . import first_press, settle, table_proof
+from . import first_press, settle, table_proof, wait_text
 from ..safety.gate import (
     AX_FOCUS_FAILED,
     CHORD_MODIFIERS,
@@ -1168,6 +1168,8 @@ class Brain:
         self._turn_lines: list[str] = []
         self._turn_action_verbs: list[str] = []
         self._turn_wait_ms = 0
+        self._text_waited_t: float | None = None  # when a `wait for "text"` last ended with its answer
+        self._wait_missed: str | None = None  # why the text wait dispatching now ended without it
         self._prev_turn_lines: list[str] | None = None
         self._table0: dict[int, dict] | None = None
         self._still_streak = 0
@@ -2823,6 +2825,9 @@ class Brain:
             return
         if "draw_checked" not in timing.extra and self.refuses_draw(cmd, timing, assessment):
             return
+        if self._after_text_wait() and not self._releasing and self._aims_at_point(cmd):
+            await self._drop_after_text_wait(cmd, timing, assessment)
+            return
         # Check at dispatch time. An earlier line in this batch may have
         # just added this task. A missing ID would leave the old task active.
         if cmd.verb == "task" and "id" in cmd.args and self.tasks.get(cmd.args["id"]) is None:
@@ -3180,6 +3185,8 @@ class Brain:
         if kept_open:
             status = START_KEPT_OPEN
             self.feedback.append(START_KEPT_OPEN_FEEDBACK.format(line=cmd.as_written))
+        elif cmd.verb == "wait" and self._wait_missed:
+            status = f"ended without it: {self._wait_missed}"
         elif res.error is None:
             status = "ok"
         elif res.error == NO_ACKNOWLEDGEMENT:
@@ -4769,7 +4776,13 @@ class Brain:
         changed twice since the step's last action and then stayed still
         (settle.wait_line_rule), never later than MS. A pixel click or a key
         after a wait always gets the full wait, and with it the stale-target
-        check on a frame that old (server/dispatch.py `stale`)."""
+        check on a frame that old (server/dispatch.py `stale`).
+
+        `wait for "text"` and `wait gone "text"` end on the element table that
+        answers them (_wait_text)."""
+        self._wait_missed = None
+        if "until" in cmd.args:
+            return await self._wait_text(cmd, frame, verdict)
         if not settle.may_end_early(self._lines_after()):
             return await self.executor.execute(_flagged(cmd, verdict), frame)
         # The client's checks for the line (mode, frame hold, a stop) run as
@@ -4788,6 +4801,69 @@ class Brain:
         if step.reason == "stopped":
             res.error = "stopped by kill switch"
         res.posted_t = self.clock.now()
+        return res
+
+    def _after_text_wait(self) -> bool:
+        """A `wait for "text"` of this turn (or command batch) got its answer."""
+        return self._text_waited_t is not None and self._text_waited_t >= self._step_start_t
+
+    def _aims_at_point(self, cmd: Command) -> bool:
+        return "x" in cmd.args and cmd.verb not in draw.ALL_DRAW_VERBS and cmd.verb != "inspect"
+
+    async def _drop_after_text_wait(self, cmd: Command, timing: ActionTiming, assessment: asyncio.Task | None) -> None:
+        """A text wait ended because the screen changed, maybe before a frame
+        is old enough for the stale-target check: a point read off the old
+        screenshot is not used after it. The next turn aims on a new one."""
+        self._not_run(cmd)
+        if assessment is not None:
+            assessment.cancel()
+        reason = "aimed on the screenshot from before the wait"
+        await self.gate.finalize(cmd, Verdict("deny", reason))
+        timing.dispatched_t = self.clock.now()
+        timing.extra.update(verdict="deny", skipped=True)
+        self._note_element(cmd, f"skipped: {reason}")
+        self.feedback.append(
+            f"{cmd.as_written} did not run: it was {reason}. What you waited for came. Aim on the new screenshot."
+        )
+        self._finish_timing(timing)
+        self.interrupt("point after a text wait")
+
+    async def _wait_text(self, cmd: Command, frame: Frame, verdict: Verdict) -> ExecResult:
+        """`wait for "text"` / `wait gone "text"` (brain/wait_text.py). The
+        client is only sent `wait 0`, for its own checks, so it needs no new
+        command. A wait that ends without its answer ends the turn: the lines
+        after it were planned on the answer."""
+        res = await self.executor.execute(_flagged(Command("wait", {"ms": 0}, "wait 0", cmd.index), verdict), frame)
+        res.command = cmd
+        if res.error or self.cfg.dry_run:  # a dry run changes nothing on screen: there is nothing to wait for
+            return res
+        text, gone = cmd.args["until"], cmd.args["gone"]
+        last = self._last_dispatch_t
+        acted = (last, self._last_dispatch_client_t) if last is not None and last >= self._step_start_t else None
+        end = await wait_text.wait_text(
+            self.elements,
+            self.ring,
+            self.clock,
+            text,
+            gone=gone,
+            cap_s=cmd.args["ms"] / 1000,
+            acted=acted,
+            seen=gone and self.table is not None and wait_text.lists_text(self.table, text, hidden=True),
+            stopped=self._stopping,
+        )
+        self._log("wait_text", gone=gone, reason=end.reason, waited_ms=round(end.waited_s * 1000))
+        res.posted_t = self.clock.now()
+        if end.reason == "stopped":
+            # An interrupt is no failure of this line: it skips the ones after it.
+            self._wait_missed = "interrupted"
+            if self.killswitch.stopped:
+                res.error = "stopped by kill switch"
+        elif end.reason == "met":
+            self._text_waited_t = res.posted_t
+        else:
+            self._wait_missed = end.reason
+            self.feedback.append(wait_text.ended_early(cmd.as_written, text, gone, end))
+            self.interrupt("text wait ended without its answer")
         return res
 
     async def _settle(self) -> bool:
