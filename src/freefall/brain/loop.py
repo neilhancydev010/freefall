@@ -34,6 +34,7 @@ from ..act.focus import (
 from ..capture.ring import shows_after
 from ..act.mapping import Mapping
 from ..clock import ActionTiming, SessionClock, timing_header
+from ..console import truncate
 from .. import activity, draw
 from ..elements import (
     ACTIONABLE,
@@ -319,6 +320,7 @@ STOPPED_BEFORE_SEND = "stopped_before_send"
 # it is reported as unknown, never as failed: "failed" invites the planner to
 # repeat an action that already happened.
 NO_ACKNOWLEDGEMENT = "sent_without_acknowledgement"
+REPORT_ERROR_CHARS = 300  # of a failed line's error, on the console
 # A task that names or renames something, planned with Finder in front: the
 # no-change feedback says how Finder opens a name field (feedback only).
 FINDER_BUNDLE_ID = "com.apple.finder"
@@ -8866,7 +8868,7 @@ class Brain:
         self._note_element(cmd, status)
         if res.error is None and not self.cfg.dry_run:
             self._note_row_click(cmd, res)
-        self._report(cmd, res.events, verdict, timing)
+        self._report(cmd, res, verdict, timing)
         if res.error is None and cmd.verb in MUTATING:
             # Only the same address back to back is a loop: after a click or
             # another open, going back to the page is meant.
@@ -9091,17 +9093,25 @@ class Brain:
         self.last_point = result
         self._finish_timing(timing)
 
-    def _report(self, cmd: Command, events: list[OSEvent], verdict: Verdict, timing: ActionTiming) -> None:
+    def _report(self, cmd: Command, res: ExecResult, verdict: Verdict, timing: ActionTiming) -> None:
         gate = verdict.action
         if verdict.risk is not None:
             gate += f" risk={verdict.risk:.2f} ({verdict.backend}, {verdict.decision_ms:.0f} ms)"
         if verdict.fast or verdict.action == "confirm":
             gate += f" [{verdict.reason}]"
-        evs = " ".join(e.describe() for e in events if e.kind != "sleep")
+        evs = " ".join(e.describe() for e in res.events if e.kind != "sleep")
         if self.cfg.show_events and evs:
             prefix = "would post" if self.cfg.dry_run else "posted"
             self.print(f"  {prefix}: {evs}")
         self.print(f"  gate: {gate} | {timing.format()}")
+        # The gate line says the line was allowed, not that it worked.
+        if res.error == NO_ACKNOWLEDGEMENT:
+            self.print(f"  UNKNOWN {cmd.verb}: sent, no acknowledgement (it may have run)")
+        elif res.error:
+            # Scrubbed before it is flattened and cut: part of a typed value
+            # or a key would no longer match the printer's own scrub.
+            why = truncate(" ".join(redact_value(scrub_typed(str(res.error))).split()), REPORT_ERROR_CHARS)
+            self.print(f"  FAILED {cmd.verb}: {why}")
 
     def _finish_timing(self, timing: ActionTiming) -> None:
         self.timings.append(timing)
