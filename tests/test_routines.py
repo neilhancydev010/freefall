@@ -287,6 +287,56 @@ def test_missing_ack_is_not_a_reason_to_repeat_an_action(tmp_path, monkeypatch):
     asyncio.run(run())
 
 
+UNCERTAIN = [
+    {"verified": False, "unverified": "read_failed"},  # typed, not read back (public #3454)
+    {"confirm": "unconfirmed"},  # keys posted, effect neither confirmed nor ruled out
+]
+
+
+@pytest.mark.parametrize("observed", UNCERTAIN)
+def test_a_step_the_app_could_not_confirm_ends_the_replay_before_the_next_one(tmp_path, monkeypatch, observed):
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background") as client:
+            await client.register()
+            client.reply = {"ok": True, "observed": observed}
+            client.after = lambda c: c.frame(BUTTON, captured=0.9)
+            # No planner takes over either (app() fails the test if one is built).
+            assert (await client.ask())["state"] == "stopped"
+            assert client.lines == ['type #1 "Jev"']
+            error = client.data("error")[-1]
+            assert error["code"] == "unverified"
+            assert "step 1 of 2 (type)" in error["message"] and "did not run" in error["message"]
+            assert "Jev" not in error["message"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("observed", UNCERTAIN)
+def test_an_unconfirmed_last_step_is_never_reported_done(tmp_path, monkeypatch, observed):
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background") as client:
+            plan = search().candidate("done").payload()
+            await client.register(dict(plan, steps=plan["steps"][:1]))
+            client.reply = {"ok": True, "observed": observed}
+            assert (await client.ask())["state"] == "stopped"
+            assert client.data("error")[-1]["code"] == "unverified"
+            assert "did not run" not in client.data("error")[-1]["message"]
+
+    asyncio.run(run())
+
+
+def test_confirmed_steps_still_run_to_the_end(tmp_path, monkeypatch):
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background") as client:
+            await client.register()
+            client.reply = {"ok": True, "observed": {"verified": True}}
+            client.after = lambda c: c.frame(BUTTON, captured=0.9)
+            assert (await client.ask())["state"] == "done"
+            assert client.lines == ['type #1 "Jev"', "press #2"]
+
+    asyncio.run(run())
+
+
 def test_guide_target_capture_and_consent_remain_boundaries(tmp_path, monkeypatch):
     async def run():
         async with app(tmp_path, monkeypatch, mode="guide") as client:

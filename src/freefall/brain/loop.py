@@ -8836,6 +8836,8 @@ class Brain:
             self.feedback.append(TYPE_UNVERIFIED_FEEDBACK.format(line=cmd.as_written))
         elif res.error is None:
             status = UNCONFIRMED_STATUS if res.unconfirmed else "ok"
+            if res.unconfirmed:
+                timing.extra["unconfirmed"] = True  # a routine replay ends here (server/routines.py)
         elif res.error == NO_ACKNOWLEDGEMENT:
             status = "sent, no acknowledgement: it may have run"
         else:

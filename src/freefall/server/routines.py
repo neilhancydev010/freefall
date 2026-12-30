@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
-from ..brain.loop import RunResult
+from ..brain.loop import COULD_NOT_CONFIRM, RunResult
 from ..clock import ActionTiming
 from ..tasks.routines import Routine, RoutineError
 from .dispatch import recoverable
@@ -159,6 +159,16 @@ async def _replay(brain, routine: Routine) -> RunResult | None:
             if error == "stale_target" or recoverable(error, session.mode):
                 return None
             return RunResult("stopped", "routine action failed")
+        if not brain.cfg.dry_run and (timing.extra.get("unverified") or timing.extra.get("unconfirmed")):
+            # Sent, but the app could not tell whether it arrived. The next
+            # step (a Send after the text) relies on it, and a planner might
+            # send it twice: end here (protocol/README.md, Saved routines).
+            why = f"step {index} of {len(routine.steps)} ({step.action}) was sent, but the app could not confirm it"
+            if index < len(routine.steps):
+                why += "; the steps after it did not run"
+            result = RunResult("unverified", error=COULD_NOT_CONFIRM + why, commands=index, timings=brain.timings)
+            brain._log("run_done", status=result.status, summary=result.error, turns=0, commands=result.commands)
+            return result
         if index < len(routine.steps) and not brain.cfg.dry_run:
             previous_seq = frame.seq
             posted_t = timing.dispatched_t
