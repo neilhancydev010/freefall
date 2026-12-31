@@ -1,0 +1,5 @@
+Package {
+    name: "freefall_rules"
+    entry: "freefall_rules.main"
+    caps: [.Env, .Stdio]
+}

@@ -1,0 +1,67 @@
+/// When a line with screen coordinates is too old to run.
+/// Models `stale` in src/freefall/server/dispatch.py; replay.py runs both on the same cases.
+namespace freefall_rules.stale
+
+/// How long a frame is trusted without comparing pixels.
+pub const TRUST_MS: u64 = 1500
+/// Pixels around the target that must not have changed.
+pub const MARGIN: i64 = 8
+
+@derive(Copy, Eq, Show, std.Json) pub struct Case {
+    /// 0: element line (`press #N`), 1: `inspect`, 2: `click`, 3: `drag`.
+    pub verb: u64
+    pub same_frame: bool
+    pub same_size: bool
+    pub same_display: bool
+    pub same_scale: bool
+    pub same_region: bool
+    pub age_ms: u64
+    pub x: i64
+    pub y: i64
+    pub x2: i64
+    pub y2: i64
+    /// Whether one pixel changed, and where.
+    pub changed: bool
+    pub px: i64
+    pub py: i64
+}
+
+/// The changed pixel is on the target, or within `MARGIN` of it.
+pub fn near(c: Case) -> bool {
+    let u = if c.verb == 3 { c.x2 } else { c.x }
+    let v = if c.verb == 3 { c.y2 } else { c.y }
+    let left = std.num.min(c.x, u) - MARGIN
+    let right = std.num.max(c.x, u) + MARGIN
+    let top = std.num.min(c.y, v) - MARGIN
+    let bottom = std.num.max(c.y, v) + MARGIN
+    c.px >= left && c.px <= right && c.py >= top && c.py <= bottom
+}
+
+pub fn is_stale(c: Case) -> bool {
+    if c.verb < 2 || c.same_frame { return false }
+    if !c.same_size || !c.same_display || !c.same_scale || !c.same_region { return true }
+    c.age_ms > TRUST_MS && c.changed && near(c)
+}
+
+/// Cases lean towards the edges: the age limit and the margin.
+pub fn draw(mut t: std.Tape) -> Case {
+    let x = t.int_span(30, 169)
+    let y = t.int_span(30, 169)
+    let age_ms = if t.pick(2) == 0 { t.uint_span(1498, 1502) } else { t.pick(5000) }
+    let x2 = t.int_span(30, 169)
+    let y2 = t.int_span(30, 169)
+    let verb = t.pick(4)
+    let from_end = verb == 3 && t.pick(2) == 1
+    Case {
+        verb,
+        same_frame: t.pick(8) == 7,
+        same_size: t.pick(8) != 7,
+        same_display: t.pick(8) != 7,
+        same_scale: t.pick(8) != 7,
+        same_region: t.pick(8) != 7,
+        age_ms, x, y, x2, y2,
+        changed: t.pick(4) != 3,
+        px: (if from_end { x2 } else { x }) + t.int_span(-11, 11),
+        py: (if from_end { y2 } else { y }) + t.int_span(-11, 11),
+    }
+}

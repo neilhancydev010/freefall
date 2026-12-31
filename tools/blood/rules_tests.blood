@@ -1,0 +1,61 @@
+/// Properties of the models. Each runs on random cases; a failure is shrunk to a small one with a replay token.
+namespace freefall_rules.tests
+
+test "a frame of another size, display, scale or region is always stale for a click" (seed: u64, mut t: std.Tape) {
+    let c = freefall_rules.stale.draw(mut t)
+    let moved = !c.same_size || !c.same_display || !c.same_scale || !c.same_region
+    assert !(c.verb >= 2 && !c.same_frame && moved) || freefall_rules.stale.is_stale(c)
+}
+
+test "a change under an old target is always stale" (seed: u64, mut t: std.Tape) {
+    let c = freefall_rules.stale.draw(mut t)
+    let on_target = freefall_rules.stale.Case { verb: 2, same_frame: false, changed: true, px: c.x, py: c.y, ..c }
+    assert on_target.age_ms <= freefall_rules.stale.TRUST_MS || freefall_rules.stale.is_stale(on_target)
+}
+
+test "a password field keeps no text" (seed: u64, mut t: std.Tape) {
+    let c = freefall_rules.secret.draw(mut t)
+    assert !freefall_rules.secret.is_secure(c.role) || freefall_rules.secret.kept(c) == 0
+}
+
+test "a run never passes its turn limit" (seed: u64, mut t: std.Tape) {
+    let limit = freefall_rules.limits.turns_for(freefall_rules.limits.draw(mut t))
+    let r = freefall_rules.limits.Run { turns: 0, elapsed_ms: 0, max_turns: limit, max_ms: t.pick(120_000) }
+    for _ in 0..80 {
+        if r.step(t.pick(20_000)) is .Some(next) { r = next }
+        assert r.turns <= limit
+    }
+}
+
+test "a run takes no turn after its time is up" (seed: u64, mut t: std.Tape) {
+    let max_ms = t.pick(1000)
+    let r = freefall_rules.limits.Run { turns: 0, elapsed_ms: max_ms + 1 + t.pick(1000), max_turns: 6, max_ms }
+    assert r.step(0).is_none()
+}
+
+test "an approval fits its own action" (seed: u64, mut t: std.Tape) {
+    let a = freefall_rules.approval.draw(mut t)
+    let p = freefall_rules.approval.approve(a)
+    assert freefall_rules.approval.Approval.redeem(move p, a)
+}
+
+test "an approval never fits a changed action" (seed: u64, mut t: std.Tape) {
+    let a = freefall_rules.approval.draw(mut t)
+    let b = match t.pick(5) {
+        0 => freefall_rules.approval.Action { capture_id: a.capture_id + 1, ..a.clone() }
+        1 => freefall_rules.approval.Action { tool: "${a.tool}x", ..a.clone() }
+        2 => freefall_rules.approval.Action { args: "${a.args}x", ..a.clone() }
+        3 => freefall_rules.approval.Action { tool: "${a.tool}${a.args}", args: "", capture_id: a.capture_id }
+        _ => freefall_rules.approval.draw(mut t)
+    }
+    let p = freefall_rules.approval.approve(a)
+    let fits = freefall_rules.approval.Approval.redeem(move p, b)
+    assert fits == (a == b)
+}
+
+test "text moved between tool and arguments is a changed action" {
+    let a = freefall_rules.approval.Action { tool: "ab", args: "c", capture_id: 1 }
+    let b = freefall_rules.approval.Action { tool: "a", args: "bc", capture_id: 1 }
+    let p = freefall_rules.approval.approve(a)
+    assert !freefall_rules.approval.Approval.redeem(move p, b)
+}
