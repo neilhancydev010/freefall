@@ -113,6 +113,12 @@ def table_has_text(table, query: str) -> bool:
     return False
 
 
+def shows_absence(table) -> bool:
+    """Whether a text missing from `table` is missing from the screen: not
+    when the client listed nothing or cut the list short."""
+    return bool(getattr(table, "elements", None)) and not getattr(table, "truncated", False)
+
+
 QUESTIONS = ("loading", "opening", "other_acting")
 
 

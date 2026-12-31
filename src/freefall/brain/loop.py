@@ -11963,6 +11963,7 @@ class Brain:
         )
         cap_s = max(0.0, ms / 1000.0)
         want_present = cmd.verb == "wait_for"
+        unproven = False  # not listed, but the list was empty or cut short
         if self.elements is None:
             msg = f"{cmd.as_written} did not run: this session has no element tables for semantic waits"
             self.feedback.append(msg)
@@ -11986,7 +11987,8 @@ class Brain:
             )
             if fresh:
                 present = settle.table_has_text(table, text)
-                if present == want_present:
+                unproven = not present and not settle.shows_absence(table)
+                if present == want_present and (want_present or not unproven):
                     waited_ms = round((loop.time() - t0) * 1000)
                     self._log("semantic_wait", verb=cmd.verb, met=True, waited_ms=waited_ms)
                     return ExecResult(cmd, via="semantic_wait", posted_t=self.clock.now())
@@ -11997,6 +11999,11 @@ class Brain:
                 detail = (
                     f"{text!r} did not appear on screen" if want_present else f"{text!r} did not disappear from screen"
                 )
+                if unproven and not want_present:
+                    detail = (
+                        f"{text!r} is not listed, but the element list is empty or cut short, "
+                        "so that does not show it is gone; look at the next screenshot"
+                    )
                 msg = (
                     f"wait_timeout: {cmd.as_written} timed out after {waited:.1f} s ({detail}). "
                     "The lines after it were skipped."

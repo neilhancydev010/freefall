@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 from io import BytesIO
 
+import pytest
 from PIL import Image
 
 from freefall.act.executor import ExecResult
@@ -209,6 +210,79 @@ def test_wait_gone_and_timeout_skip_trailing_lines():
 
     ran = asyncio.run(run())
     assert not any(r["verb"] == "click" for r in ran)
+
+
+def _run_wait_gone(tables, line='wait_gone "Uploading" 250'):
+    """Run `line` then a press; `tables` are (elements, truncated), one per
+    frame, 60 ms apart. Returns the verbs that ran and the feedback."""
+
+    def table(i, elements, truncated):
+        return {
+            "table": f"t{i}",
+            "frame_seq": i,
+            "frame": [800, 600],
+            "app": "FixtureApp",
+            "truncated": truncated,
+            "elements": elements,
+        }
+
+    async def run():
+        clock = SessionClock()
+        ring = FrameRing()
+        store = ElementStore()
+        ring.push(_frame(seq=1, t=clock.now()))
+        store.receive(table(1, *tables[0]))
+        executor = _RecordingExecutor()
+        brain = Brain(
+            provider=_ScriptedPlanner([f"{line}\nclick 50 50\n", 'done "end"\n']),
+            decider=None,
+            ring=ring,
+            executor=executor,
+            gate=SafetyGate(decider=None),
+            clock=clock,
+            config=BrainConfig(max_turns=1, dry_run=True, named_press=True, read_back=False),
+            elements=store,
+        )
+
+        async def later():
+            for i, (elements, truncated) in enumerate(tables[1:], start=2):
+                await asyncio.sleep(0.06)
+                ring.push(_frame(seq=i, t=clock.now()))
+                store.receive(table(i, elements, truncated))
+
+        bg = asyncio.create_task(later())
+        await brain.run("Wait for the upload")
+        await bg
+        return [r["verb"] for r in executor.ran], " ".join(brain.feedback)
+
+    return asyncio.run(run())
+
+
+UPLOADING = [{"n": 1, "role": "AXStaticText", "title": "Uploading", "x": 10, "y": 10, "w": 80, "h": 20}]
+OTHER = [{"n": 1, "role": "AXStaticText", "title": "Files", "x": 10, "y": 10, "w": 80, "h": 20}]
+
+
+@pytest.mark.parametrize("unproven", [([], False), (OTHER, True)], ids=["empty", "cut-short"])
+@pytest.mark.parametrize("before", [[], [(UPLOADING, False)]], ids=["from-the-start", "after-it-showed"])
+def test_wait_gone_is_not_met_by_a_list_that_is_empty_or_cut_short(before, unproven):
+    ran, feedback = _run_wait_gone([*before, unproven])
+    assert "click" not in ran
+    assert "wait_timeout" in feedback and "empty or cut short" in feedback
+
+
+def test_wait_gone_is_met_by_a_complete_list_without_the_text():
+    ran, _ = _run_wait_gone([(UPLOADING, False), (OTHER, False)])
+    assert "click" in ran
+
+
+def test_wait_gone_goes_on_once_the_list_is_complete_again():
+    ran, _ = _run_wait_gone([(UPLOADING, False), ([], False), (OTHER, False)], 'wait_gone "Uploading" 2000')
+    assert "click" in ran
+
+
+def test_wait_for_still_counts_a_text_in_a_cut_short_list():
+    ran, _ = _run_wait_gone([(OTHER, False), (UPLOADING, True)], 'wait_for "Uploading" 2000')
+    assert "click" in ran
 
 
 # ------------------------------------------------------------------ OCR fallback + SafetyGate
