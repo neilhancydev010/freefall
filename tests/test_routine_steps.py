@@ -13,9 +13,16 @@ BUTTON = dict(n=2, role="AXButton", title="Search", x=90, y=10, w=30, h=16)
 SEND = dict(BUTTON, n=3, title="Send", y=60)
 
 
-def table(*elements, seq=1, truncated=False):
+def table(*elements, seq=1, truncated=False, offscreen=()):
     return parse_table(
-        dict(table=f"table{seq}", frame_seq=seq, frame=[128, 96], elements=list(elements), truncated=truncated)
+        dict(
+            table=f"table{seq}",
+            frame_seq=seq,
+            frame=[128, 96],
+            elements=list(elements),
+            truncated=truncated,
+            offscreen=list(offscreen),
+        )
     )
 
 
@@ -69,6 +76,42 @@ def test_only_successful_nonempty_tasks_are_candidates(status):
 def test_require_one_live_enabled_match(live):
     plan = search().candidate("done")
     assert plan.steps[1].resolve(live, plan.request) is None
+
+
+HIDDEN = {k: v for k, v in BUTTON.items() if k != "n"} | dict(y=70)
+SHEET = dict(n=8, role="AXButton", title="Keep editing", x=10, y=40, w=40, h=16, layer="sheet")
+
+
+@pytest.mark.parametrize(
+    "live",
+    [
+        table(BUTTON, offscreen=[HIDDEN]),
+        table(SHEET, BUTTON),
+        table(dict(SHEET, layer="dialog"), BUTTON),
+    ],
+    ids=["one-more-out-of-view", "behind-a-sheet", "behind-a-dialog"],
+)
+def test_a_target_with_a_twin_out_of_view_or_a_dialog_over_it_is_not_pressed(live):
+    plan = search().candidate("done")
+    assert plan.steps[1].resolve(live, plan.request) is None
+
+
+@pytest.mark.parametrize(
+    "live",
+    [
+        table(BUTTON, offscreen=[dict(HIDDEN, title="Archive")]),
+        table(BUTTON, offscreen=[dict(HIDDEN, role="AXStaticText")]),
+        table(SHEET, dict(BUTTON, layer="sheet")),
+        # Suggestions under a search field are a popover: Search stays usable.
+        table(dict(SHEET, layer="popover"), BUTTON),
+        # The window-sharing button macOS adds while a window is captured.
+        table(dict(SHEET, title="WindowSharingSessionButton", layer="dialog"), BUTTON),
+    ],
+    ids=["other-name", "other-role", "in-the-sheet", "popover", "window-sharing-button"],
+)
+def test_other_hidden_rows_and_layers_do_not_block_a_target(live):
+    plan = search().candidate("done")
+    assert plan.steps[1].resolve(live, plan.request).raw == "press #2"
 
 
 def test_coordinate_click_uses_the_element_at_the_point_or_hands_off():

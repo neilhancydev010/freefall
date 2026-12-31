@@ -181,6 +181,33 @@ def test_a_typed_routine_handed_to_the_planner_is_still_typed(tmp_path, monkeypa
     assert typed == [True]
 
 
+@pytest.mark.parametrize("case", ["out-of-view", "sheet"])
+def test_a_step_that_could_mean_another_control_goes_to_the_planner(tmp_path, monkeypatch, case):
+    """The replay pressed the visible "Search" although one more was scrolled
+    out of view, and the one behind a sheet that opened meanwhile."""
+    twin = dict(role="AXButton", title="Search", x=90, y=70, w=30, h=16)
+    sheet = dict(n=8, role="AXButton", title="Keep editing", x=10, y=40, w=40, h=16, layer="sheet")
+
+    def change(client):
+        client.frame(BUTTON, captured=0.6)
+        seq = client.session.ring.seq
+        shown = table(BUTTON, seq=seq, offscreen=[twin]) if case == "out-of-view" else table(sheet, BUTTON, seq=seq)
+        client.session.elements.put(shown)
+
+    async def run():
+        async with app(tmp_path, monkeypatch, mode="background") as client:
+            planner = FakeProvider(script=['done "left it"\n'])
+            monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+            await client.register()
+            client.after = change
+            await client.ask()
+            assert "press #2" not in client.lines
+            assert planner.calls
+            assert "1 of 2 actions already completed" in planner.calls[0]["messages"][1].content
+
+    asyncio.run(run())
+
+
 def send_plan():
     return dict(request="Send this", target="FixtureApp", steps=[dict(action="press", role="AXButton", label="Send")])
 

@@ -9,6 +9,7 @@ from typing import Any
 from ..commands import MUTATING, Command, command_element, element_dialog, element_name, parse_line, quote
 from ..decide.local import readings
 from ..elements import ACTIONABLE, ElementTable
+from ..instant import is_chrome
 from ..redact import redact
 from ..safety.gate import SENSITIVE_FIELD, SafetyGate, fast_name_ok
 
@@ -30,6 +31,14 @@ class RoutineError(ValueError):
     A ValueError, as before, so a caller that already refuses one still does;
     the message says which routine and which part of it.
     """
+
+
+def _covered(el: dict, table: ElementTable) -> bool:
+    """Whether a sheet or dialog is open and `el` is not in it. Menus and
+    popovers do not count: a search field's suggestions are one."""
+    return el.get("layer") not in ("sheet", "dialog") and any(
+        e.get("layer") in ("sheet", "dialog") and not is_chrome(e) for e in table.elements.values()
+    )
 
 
 def _public_line(value: Any, limit: int) -> bool:
@@ -113,16 +122,19 @@ class Step:
         return step
 
     def resolve(self, table: ElementTable, request: str) -> Command | None:
-        """Rebuild an element command for exactly one enabled target in this frame."""
+        """Rebuild an element command for exactly one enabled target in this frame.
+        None too when one more is scrolled out of view, or a dialog covers it."""
         if self.action == "plan" or table.truncated:
             return None
         matches = [
             (n, el) for n, el in table.elements.items() if el["role"] == self.role and element_name(el) == self.label
         ]
-        if len(matches) != 1:
+        if len(matches) != 1 or any(
+            el["role"] == self.role and element_name(el) == self.label for el in table.offscreen
+        ):
             return None
         n, el = matches[0]
-        if el.get("enabled") is False or element_dialog(el) or _blind_dialog(el):
+        if el.get("enabled") is False or element_dialog(el) or _blind_dialog(el) or _covered(el, table):
             return None
         line = f"{self.action} #{n}"
         if self.action == "type":
