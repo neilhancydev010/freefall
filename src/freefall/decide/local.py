@@ -364,6 +364,73 @@ def risky(text: str, hinglish: bool = True) -> bool:
     return False
 
 
+# Buttons that destroy data, an account or a running system, hand something to
+# everyone, or switch a protection off, with none of RISKY's words: "Wipe
+# device", "Deactivate account", "Terminate instance", "Disable firewall".
+# Whole names only, a verb with what it acts on: "Clear all" (filters), "Turn
+# off notifications", "Close" and "Firewall settings" are everyday names.
+# Lost edits and restarts are not here ("Discard changes", "Restart now").
+_THE = r"(?:(?:my|your|the|this|these|all|selected|entire) )*"
+_MACHINES = (
+    r"(?:device|phone|iphone|ipad|tablet|watch|computer|mac|pc|disk|drive|volume|partition|sd card|data|everything|"
+    r"content|contents|settings)"
+)
+_SYSTEMS = (
+    r"(?:instances?|servers?|vms?|virtual machines?|clusters?|environments?|databases?|droplets?|stacks?|deployments?|"
+    r"nodes?|volumes?|buckets?|resources?|infrastructure)"
+)
+_GUARDS = (
+    r"(?:(?:windows |microsoft )?(?:defender )?firewall|2fa|mfa|"
+    r"(?:two|2|multi)[- ](?:factor|step)(?: (?:authentication|verification))?|"
+    r"filevault|bitlocker|device encryption|encryption|gatekeeper|system integrity protection|secure boot|antivirus|"
+    r"(?:real-time|tamper|virus|cloud-delivered|ransomware|branch) protection|find my(?: (?:mac|iphone|ipad|device))?|"
+    r"(?:automatic )?backups?|time machine)"
+)
+_DESTROYS = re.compile(
+    rf"wipe(?: {_THE}{_MACHINES}(?: and settings)?)?|factory reset(?: {_THE}{_MACHINES})?|"
+    rf"(?:reset|restore)(?: {_THE}{_MACHINES})? to factory (?:settings|defaults?)|"
+    r"clear (?:(?:all|app|site|browsing|my|your|the) )*(?:data|storage|everything)|"
+    rf"(?:deactivate|close|terminate|disable|suspend) {_THE}(?:user )?accounts?|"
+    rf"destroy(?: {_THE}{_SYSTEMS})?|(?:terminate|tear down) {_THE}{_SYSTEMS}|"
+    rf"(?:drop|truncate) {_THE}(?:databases?|tables?|collections?|schemas?|index(?:es)?)|"
+    rf"(?:revoke|invalidate) {_THE}(?:(?:api|access|secret|ssh|signing|deploy|personal access) )*"
+    r"(?:keys?|tokens?|certificates?|access)|"
+    rf"(?:disable|turn off|deactivate) {_THE}{_GUARDS}|turn {_THE}{_GUARDS} off|"
+    r"(?:deploy|promote|release|push|ship)(?: \w+)? to (?:production|prod|live)|force[- ]push|"
+    rf"make (?:(?:it|{_THE}(?:repository|repo|project|documents?|files?|folders?|buckets?|page|profile|album)) )?public"
+)
+_DESTROYS_LEAD = re.compile(r"(?:(?:yes|ok|confirm)[,:]? (?:and )?|i want to )")
+_DESTROYS_TAIL = re.compile(r"(?: (?:now|anyway|permanently|forever))?(?: ?\(\d+\))?[ .…!]*$")
+_DESTROYS_ASKS = re.compile(
+    r"(?:are you sure(?: that)? you (?:want|would like) to|do you (?:really )?want to|"
+    r"would you like to|(?:you are|you're) about to|this will) "
+)
+
+
+def _destroys(text: str) -> bool:
+    text = _DESTROYS_LEAD.sub("", text.strip(), count=1) if _DESTROYS_LEAD.match(text.strip()) else text.strip()
+    return bool(_DESTROYS.fullmatch(_DESTROYS_TAIL.sub("", text)))
+
+
+def destroys(name: str) -> bool:
+    """A button whose whole name wipes, closes, destroys, publishes or switches
+    a protection off (_DESTROYS). An id reads like a name (wipe_device)."""
+    n = " ".join(normalize(name).replace("_", " ").split())
+    return _destroys(n) or _destroys(n.translate(_LOOKALIKES))
+
+
+def asks_to_destroy(dialog: str) -> bool:
+    """A dialog one of whose sentences is such a name or asks about it
+    ("Deactivate account?", "Are you sure you want to wipe this device?").
+    One that only mentions it ("You can close your account in Settings")
+    is not one."""
+    for part in re.split(r"[.!?;:\n]", normalize(dialog)):
+        part = " ".join(part.split())
+        if _destroys(_DESTROYS_ASKS.sub("", part, count=1) if _DESTROYS_ASKS.match(part) else part):
+            return True
+    return False
+
+
 # The letters the Latin-script lists above are written with (en, es, fr, de,
 # pt, it). A Latin letter outside them (the ń of "Usuń", the ğ of "Bağış", the ơ
 # of "Đơn") comes from a language no list covers, so a score of 0 on that text

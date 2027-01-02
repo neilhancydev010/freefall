@@ -97,6 +97,8 @@ from ..decide.local import (
     MILD,
     SORTED_ORDER,
     LocalDecider,
+    asks_to_destroy,
+    destroys,
     empties_bin,
     empty_label,
     names_bin,
@@ -5126,17 +5128,28 @@ class SafetyGate:
     def floor(cmd: Command, under: str = "", targets: Sequence[dict] = ()) -> str:
         """Why the action asks whatever the score, or "". A target whose own
         names are a risky word (button "Delete selected", an icon button with
-        help "Move to Trash", a Submit button); or a button in a dialog whose
+        help "Move to Trash", a Submit button), or wipe data, close an account,
+        destroy a system or switch a protection off ("Wipe device", "Disable
+        firewall"); or a button in a dialog whose
         title or text is risky (OK under "Delete Report 12?"), unless the
         button backs out (Cancel, No)."""
         if under and risky(under):
+            return f"target is {under}"
+        if not targets and (d := _described(under)) is not None and destroys(d["title"]):
             return f"target is {under}"
         for el in SafetyGate._elements(cmd, targets):
             names = action_names(el)
             if any(risky(n) for n in names):
                 return f"target is {element_describe(el)}"
+            acts = _plain_role(el) in _ACT_ROLES or element_role(el) == "link"
+            if acts and any(destroys(n) for n in names):
+                return f"target is {element_describe(el)}"
             dialog = element_dialog(el)
-            if dialog and risky(dialog) and not BACKS_OUT.match(element_name(el)):
+            if (
+                dialog
+                and (risky(dialog) or (acts and asks_to_destroy(dialog)))
+                and not BACKS_OUT.match(element_name(el))
+            ):
                 return f"target is {element_describe(el)} in dialog {quote(dialog[:80])}"
         return ""
 
